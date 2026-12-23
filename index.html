@@ -126,7 +126,13 @@ svg{display:block;flex:none}
 .mnote{grid-column:1/-1;margin:0;font-size:13px;line-height:1.35;color:var(--label-2)}
 .mnote .bad{color:var(--red);font-weight:600}
 .mnote .warn{color:var(--label);font-weight:600}
-.preview .sugar-line{flex:1 0 100%;font-size:13px;line-height:1.35}
+.preview .sugar-line,.preview .unit-line{flex:1 0 100%;font-size:13px;line-height:1.35}
+.preview:empty{display:none}
+.amtrow{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:10px}
+.urow{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) 44px;gap:8px;align-items:center}
+.urow .x{min-height:44px;border:0;border-radius:10px;background:var(--fill);color:var(--red);font:600 22px var(--font);cursor:pointer}
+.ubox{display:grid;gap:12px;padding:12px;border-radius:12px;background:var(--surface)}
+.linkbtn{background:none;border:0;padding:8px 0;color:var(--tint);font:500 15px var(--font);cursor:pointer;text-align:left}
 .preview .sugar-line.bad{color:var(--red);font-weight:600}
 .mfig{font-size:15px;color:var(--label-2);white-space:nowrap}
 .meter.macro{grid-column:1/-1;height:6px;border-radius:3px;overflow:hidden;background:color-mix(in srgb,var(--mc) 18%,transparent)}
@@ -472,6 +478,28 @@ const energyGap = (kcal, p, c, f) => kcal - (4 * p + 4 * c + 9 * f);
 const fmt = n => Math.round(n).toLocaleString('en-GB');
 const fmt1 = n => (Math.round(n * 10) / 10).toLocaleString('en-GB', { maximumFractionDigits: 1 });
 function nutri(x, max) { const n = num(x); return Number.isFinite(n) && n >= 0 && n <= max ? n : null; }
+/* a food's own units: [{n: 'slice', g: 30}], at most 8, unique names, never 'g' or 'ml' */
+function cleanUnits(a) {
+  if (!Array.isArray(a)) return [];
+  const out = [], seen = {};
+  for (const x of a) {
+    if (!x || typeof x.n !== 'string') continue;
+    const n = x.n.trim().replace(/\s+/g, ' ').slice(0, 20), g = num(x.g), key = n.toLowerCase();
+    if (!n || key === 'g' || key === 'ml' || key === 'serving' || seen[key] || !(g > 0 && g <= 5000)) continue;
+    seen[key] = 1; out.push({ n: n, g: Math.round(g * 10) / 10 });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+/* A quick add has no product behind it, only totals. It is stored as an entry of g grams whose
+   per-100 g values are the totals divided down, so every value stays inside the usual limits. */
+function quickEntry(name, kcal, p, c, f, s) {
+  const M = Math.max(1, Math.ceil(Math.max(kcal / 900, p / 100, c / 100, f / 100, (s || 0) / 100)));
+  const r = x => Math.round(x / M * 1e4) / 1e4;
+  const per = { kcal: r(kcal), p: r(p), c: r(c), f: r(f) };
+  if (s != null) per.s = r(s);
+  return { name: String(name || 'Quick add').trim().slice(0, 120) || 'Quick add', g: 100 * M, per: per };
+}
 /* first value in a list that is a valid EAN-13 / EAN-8 / UPC-A, as an EAN, or null */
 function firstEan(list) {
   for (const v of list || []) { const e = normEan(v); if (eanValid(e)) return e; }
@@ -518,13 +546,19 @@ function sanitizeEntry(e) {
   const k = nutri(per.kcal, 900), p = nutri(per.p, 100), c = nutri(per.c, 100), f = nutri(per.f, 100), su = nutri(per.s, 100), g = num(e.g);
   if (k == null || p == null || c == null || f == null || !(g > 0 && g <= 5000)) return null;
   if (typeof e.name !== 'string' || !e.name.trim() || MEAL_KEYS.indexOf(e.meal) < 0) return null;
-  return { id: String(e.id || ('i' + Math.random().toString(36).slice(2, 8))).slice(0, 40), meal: e.meal, foodId: String(e.foodId || '').slice(0, 60), name: e.name.trim().slice(0, 120), brand: String(e.brand || '').slice(0, 80), ean: String(e.ean || '').slice(0, 14), g: g, per: su == null ? { kcal: k, p: p, c: c, f: f } : { kcal: k, p: p, c: c, f: f, s: su }, ts: Number(e.ts) || 0 };
+  const out = { id: String(e.id || ('i' + Math.random().toString(36).slice(2, 8))).slice(0, 40), meal: e.meal, foodId: String(e.foodId || '').slice(0, 60), name: e.name.trim().slice(0, 120), brand: String(e.brand || '').slice(0, 80), ean: String(e.ean || '').slice(0, 14), g: g, per: su == null ? { kcal: k, p: p, c: c, f: f } : { kcal: k, p: p, c: c, f: f, s: su }, ts: Number(e.ts) || 0 };
+  const ue = e.u && typeof e.u === 'object' ? e.u : null, uq = ue ? num(ue.q) : NaN;
+  if (ue && typeof ue.n === 'string' && ue.n.trim() && uq > 0 && uq <= 1000) out.u = { n: ue.n.trim().slice(0, 20), q: uq };
+  if (e.q === 1 || e.q === true) out.q = 1;
+  return out;
 }
 function sanitizeFood(f) {
   if (!f || typeof f !== 'object' || typeof f.name !== 'string' || !f.name.trim()) return null;
   const k = nutri(f.kcal, 900), p = nutri(f.p, 100), c = nutri(f.c, 100), fa = nutri(f.f, 100), su = nutri(f.s, 100), sv = nutri(f.servingG, 2000);
   if (k == null || p == null || c == null || fa == null) return null;
-  return { id: String(f.id || '').slice(0, 60), name: f.name.trim().slice(0, 120), brand: String(f.brand || '').slice(0, 80), ean: String(f.ean || '').slice(0, 14), kcal: k, p: p, c: c, f: fa, s: su, servingG: sv && sv > 0 ? sv : null, src: f.src === 'off' ? 'off' : '', partial: !!f.partial, used: Number(f.used) || 0 };
+  const out = { id: String(f.id || '').slice(0, 60), name: f.name.trim().slice(0, 120), brand: String(f.brand || '').slice(0, 80), ean: String(f.ean || '').slice(0, 14), kcal: k, p: p, c: c, f: fa, s: su, servingG: sv && sv > 0 ? sv : null, src: f.src === 'off' ? 'off' : '', partial: !!f.partial, used: Number(f.used) || 0 };
+  const un = cleanUnits(f.units); if (un.length) out.units = un;
+  return out;
 }
 function cmpVer(a, b) {
   const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number);
@@ -561,8 +595,13 @@ const ICONS = {
   trash: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>'
 };
 
-const APP_VERSION = '2.2.0';
+const APP_VERSION = '2.3.0';
 const CHANGELOG = [
+  { v: '2.3.0', date: '2026-12-23', headline: 'Log faster, in your own units.',
+    added: [
+      ['Quick add', 'Log calories, and macros if you know them, without searching for a product. Find it in Add food.'],
+      ['Your own units', 'Log foods in slices, cups or pieces. Add a unit while logging a food, or in the food’s details.']
+    ] },
   { v: '2.2.0', date: '2026-12-18', headline: 'A softer start.',
     added: [
       ['Fade-in on open', 'The diary now appears block by block when you open the app, and the calorie ring and bars fill up. It is skipped if Reduce Motion is on in your phone settings.']
@@ -775,9 +814,10 @@ function summaryHtml(t) {
     '<div class="sumfig"><div><b>' + fmt(t.kcal) + '</b><small>Eaten</small></div><div><b>' + fmt(g.kcal) + '</b><small>Goal</small></div></div></div>' +
     '<div class="macros">' + rows + '</div></section>';
 }
+const entrySub = e => e.q ? 'Quick add' : (e.brand ? esc(e.brand) + ' · ' : '') + (e.u ? fmt1(e.u.q) + ' × ' + esc(e.u.n) + ' · ' : '') + fmt1(e.g) + ' g';
 const rowHtml = e =>
   '<li><button class="row" data-act="edit-entry" data-id="' + esc(e.id) + '"><span style="min-width:0"><span class="row-name">' + esc(e.name) + '</span>' +
-  '<span class="row-sub">' + (e.brand ? esc(e.brand) + ' · ' : '') + fmt1(e.g) + ' g</span></span>' +
+  '<span class="row-sub">' + entrySub(e) + '</span></span>' +
   '<span class="row-kcal">' + fmt(scaled(e.per, e.g).kcal) + ' kcal' + ICONS.right + '</span></button></li>';
 const DAY = 864e5;
 function ago(ts) {
@@ -848,7 +888,7 @@ function toast(msg, undo) {
 }
 
 /* ===== sheet ===== */
-const ctx = { open: false, view: '', meal: 'lunch', food: null, entry: null, g: 100, form: null, look: null, q: '', online: null, back: null, lookupId: 0, ctl: null, restore: null };
+const ctx = { open: false, view: '', meal: 'lunch', food: null, entry: null, g: 100, u: null, qty: 1, form: null, look: null, q: '', online: null, back: null, lookupId: 0, ctl: null, restore: null };
 const panelBody = $('#panelBody');
 function setTitle(t) { $('#panelTitle').textContent = t; }
 function openSheet(view, patch) {
@@ -873,7 +913,7 @@ function go(view) {
 function closeSheet() {
   stopLive();
   cancelLookup();
-  ctx.open = false; ctx.entry = null; ctx.food = null; ctx.q = ''; ctx.online = null;
+  ctx.open = false; ctx.entry = null; ctx.u = null; ctx.food = null; ctx.q = ''; ctx.online = null;
   $('#sheet').hidden = true;
   $('#app').inert = false; $('#bar').inert = false;
   document.body.style.overflow = '';
@@ -896,7 +936,47 @@ const defaultMeal = () => mealForHour(new Date().getHours());
 const foodPer = f => f.s == null ? { kcal: f.kcal, p: f.p, c: f.c, f: f.f } : { kcal: f.kcal, p: f.p, c: f.c, f: f.f, s: f.s };
 const foodId = (ean, prev) => ean ? 'ean-' + ean : (prev && prev.indexOf('ean-') !== 0 ? prev : 'c-' + uid());
 
+const unitList = f => (f.servingG ? [{ n: 'serving', g: f.servingG }] : []).concat(f.units || []);
+function unitOptionsHtml() {
+  const list = unitList(ctx.food);
+  return '<option value="">g / ml</option>' + list.map((u, i) => '<option value="' + i + '"' + (ctx.u && ctx.u.n === u.n ? ' selected' : '') + '>' + esc(u.n) + ' (' + fmt1(u.g) + ' g)</option>').join('');
+}
+function chipsHtml() {
+  const f = ctx.food;
+  if (ctx.u) return [0.5, 1, 2, 3].map(q => '<button type="button" class="chip" data-act="chip" data-q="' + q + '">' + (q === 0.5 ? '½' : q) + ' × ' + esc(ctx.u.n) + '</button>').join('');
+  return [50, 100, 150, 200].map(g => '<button type="button" class="chip" data-act="chip" data-g="' + g + '">' + g + ' g</button>').join('') +
+    (f.servingG ? '<button type="button" class="chip" data-act="chip" data-g="' + f.servingG + '">1 serving · ' + fmt1(f.servingG) + ' g</button>' : '');
+}
+function unitRowHtml(u) {
+  u = u || {};
+  return '<div class="urow"><input class="u-n" type="text" maxlength="20" autocomplete="off" aria-label="Unit name" placeholder="Unit, e.g. slice" value="' + esc(u.n || '') + '">' +
+    '<input class="u-g" type="text" inputmode="decimal" autocomplete="off" aria-label="Grams in one unit" placeholder="grams" value="' + (u.g == null ? '' : esc(u.g)) + '">' +
+    '<button type="button" class="x" data-act="unit-del" aria-label="Remove unit">×</button></div>';
+}
+
 const VIEWS = {
+  quick() {
+    const ent = ctx.entry, tt = ent ? scaled(ent.per, ent.g) : null;
+    ctx.back = ent ? null : function () { go('pick'); };
+    setTitle(ent ? 'Edit quick add' : 'Quick add');
+    const v = x => x == null ? '' : esc(Math.round(x * 10) / 10);
+    panelBody.innerHTML = '<form id="quickForm" class="stack" novalidate>' +
+      '<p class="note">Log something without searching for it. Enter the calories, and the macros if you know them, for the whole portion you ate.</p>' +
+      '<div class="field"><label for="qname">Name (optional)</label><input id="qname" type="text" maxlength="120" autocomplete="off" placeholder="Quick add" value="' + (ent && ent.name !== 'Quick add' ? esc(ent.name) : '') + '"></div>' +
+      '<div class="field"><label for="qkcal">Calories (kcal)</label><input id="qkcal" type="text" inputmode="decimal" autocomplete="off" value="' + (tt ? v(tt.kcal) : '') + '"></div>' +
+      '<div class="grid2">' +
+      '<div class="field"><label for="qp">Protein (g)</label><input id="qp" type="text" inputmode="decimal" autocomplete="off" placeholder="Optional" value="' + (tt ? v(tt.p) : '') + '"></div>' +
+      '<div class="field"><label for="qc">Carbs (g)</label><input id="qc" type="text" inputmode="decimal" autocomplete="off" placeholder="Optional" value="' + (tt ? v(tt.c) : '') + '"></div>' +
+      '<div class="field"><label for="qf">Fat (g)</label><input id="qf" type="text" inputmode="decimal" autocomplete="off" placeholder="Optional" value="' + (tt ? v(tt.f) : '') + '"></div>' +
+      '<div class="field"><label for="qs">Of which sugars (g)</label><input id="qs" type="text" inputmode="decimal" autocomplete="off" placeholder="Optional" value="' + (tt && tt.s != null ? v(tt.s) : '') + '"></div></div>' +
+      '<div class="field"><span class="lbl" id="mealLbl">Meal</span><div class="seg" role="group" aria-labelledby="mealLbl">' +
+      MEALS.map(m => '<button type="button" class="seg-b" data-act="meal-set" data-meal="' + m[0] + '" aria-pressed="' + (m[0] === ctx.meal) + '">' + m[1] + '</button>').join('') + '</div></div>' +
+      '<div class="preview" id="qpv" aria-live="polite"></div><p class="err" id="qerr" role="alert"></p>' +
+      '<div class="actions"><button type="submit" class="btn btn-primary">' + (ent ? 'Save changes' : 'Add to diary') + '</button>' +
+      (ent ? '<button type="button" class="btn btn-danger" data-act="remove-entry">' + ICONS.trash + 'Remove from diary</button>' : '') + '</div></form>';
+    updateQuickPreview();
+  },
+
   pick() {
     setTitle('Add to ' + MEAL_NAME[ctx.meal]);
     const pl = local.prefs.poland !== false;
@@ -910,6 +990,7 @@ const VIEWS = {
       '<button type="button" class="segc-b" data-act="region" data-poland="1" aria-pressed="' + pl + '">Sold in Poland</button>' +
       '<button type="button" class="segc-b" data-act="region" data-poland="0" aria-pressed="' + !pl + '">Everywhere</button></div></form>' +
       scanBtns + '<div id="results"></div><div id="online"></div>' +
+      '<button class="btn wide" data-act="quick-add">' + ICONS.plus + 'Quick add calories</button>' +
       '<button class="btn wide" data-act="new-food">' + ICONS.plus + 'Create a food by hand</button></div>';
     drawResults(); drawOnline();
   },
@@ -918,8 +999,6 @@ const VIEWS = {
     const f = ctx.food, editing = !!ctx.entry;
     ctx.back = editing ? null : function () { go('pick'); };
     setTitle(editing ? 'Edit entry' : 'Add food');
-    const chips = [50, 100, 150, 200].map(g => '<button type="button" class="chip" data-act="chip" data-g="' + g + '">' + g + ' g</button>').join('') +
-      (f.servingG ? '<button type="button" class="chip" data-act="chip" data-g="' + f.servingG + '">1 serving · ' + fmt1(f.servingG) + ' g</button>' : '');
     const srcNote = f.src === 'off'
       ? '<p class="note">From <a href="' + esc(f.ean ? OFF_HOME + '/product/' + encodeURIComponent(f.ean) : OFF_HOME) + '" target="_blank" rel="noopener noreferrer">Open Food Facts</a>, a database edited by volunteers. Check the numbers against the pack.' + (f.partial ? ' Some values were missing there and show as 0.' : '') + '</p>' : '';
     panelBody.innerHTML = '<div class="stack">' +
@@ -929,8 +1008,10 @@ const VIEWS = {
       '<div class="facts-r"><span>Protein</span><span>' + fmt1(f.p) + ' g</span></div>' +
       '<div class="facts-r"><span>Carbohydrate</span><span>' + fmt1(f.c) + ' g</span></div>' +
       '<div class="facts-r"><span>Fat</span><span>' + fmt1(f.f) + ' g</span></div></div>' + srcNote +
-      '<div class="field"><label for="amt">Amount (g, or ml for drinks)</label><input id="amt" type="text" inputmode="decimal" autocomplete="off" value="' + esc(ctx.g) + '"></div>' +
-      '<div class="chips">' + chips + '</div>' +
+      '<div class="field"><label for="amt">Amount</label><div class="amtrow"><input id="amt" type="text" inputmode="decimal" autocomplete="off" value="' + esc(ctx.u ? ctx.qty : ctx.g) + '">' +
+      '<select id="unit" aria-label="Unit">' + unitOptionsHtml() + '</select></div></div>' +
+      '<div class="chips" id="chips">' + chipsHtml() + '</div>' +
+      '<div id="unitAdd"><button type="button" class="linkbtn" data-act="unit-new">+ Add your own unit (slice, cup, piece…)</button></div>' +
       '<div class="field"><span class="lbl" id="mealLbl">Meal</span><div class="seg" role="group" aria-labelledby="mealLbl">' +
       MEALS.map(m => '<button type="button" class="seg-b" data-act="meal-set" data-meal="' + m[0] + '" aria-pressed="' + (m[0] === ctx.meal) + '">' + m[1] + '</button>').join('') + '</div></div>' +
       '<div class="preview" id="pv" aria-live="polite"></div>' +
@@ -958,6 +1039,10 @@ const VIEWS = {
       '<div class="field"><label for="ff">Fat (g)</label><input id="ff" type="text" inputmode="decimal" autocomplete="off" value="' + v(p.f) + '"></div>' +
       '<div class="field"><label for="fs">Of which sugars (g)</label><input id="fs" type="text" inputmode="decimal" autocomplete="off" placeholder="Optional" value="' + v(p.s) + '"></div></div>' +
       '<div class="field"><label for="fserv">One serving in grams (optional)</label><input id="fserv" type="text" inputmode="decimal" autocomplete="off" value="' + v(p.servingG) + '"></div>' +
+      '<div class="lbl">Your own units (optional)</div>' +
+      '<p class="note">For example a slice = 30 g or a cup = 240 g. You can then log “2 slices”.</p>' +
+      '<div id="unitRows" class="stack">' + (p.units || []).map(unitRowHtml).join('') + '</div>' +
+      '<button type="button" class="btn" data-act="unit-add">Add a unit</button>' +
       '<p class="note" id="chk" aria-live="polite"></p><p class="err" id="ferr" role="alert"></p>' +
       '<div class="actions"><button type="submit" class="btn btn-primary">Save and continue</button></div></form>';
     checkEnergy();
@@ -1219,12 +1304,12 @@ function useOffFood(f, noDataText) {
     return;
   }
   const food = { id: foodId(f.ean), name: f.name, brand: f.brand, ean: f.ean, kcal: f.kcal, p: f.p || 0, c: f.c || 0, f: f.f || 0, s: f.s == null ? null : f.s, servingG: f.servingG, src: 'off', partial: !!f.partial };
-  ctx.food = food; ctx.entry = null; ctx.g = food.servingG || 100;
+  ctx.food = food; ctx.entry = null; ctx.u = null; ctx.g = food.servingG || 100;
   go('portion');
 }
 async function lookupEan(ean) {
   const saved = state.foods['ean-' + ean];
-  if (saved) { ctx.food = saved; ctx.entry = null; ctx.g = saved.servingG || 100; if (!ctx.open) openSheet('portion'); else go('portion'); return; }
+  if (saved) { ctx.food = saved; ctx.entry = null; ctx.u = null; ctx.g = saved.servingG || 100; if (!ctx.open) openSheet('portion'); else go('portion'); return; }
   cancelLookup();
   const myId = ctx.lookupId;
   const wait = slot(net.reads, 12, Date.now());
@@ -1252,9 +1337,10 @@ async function lookupEan(ean) {
 /* ===== portion helpers ===== */
 function updatePreview() {
   const el = $('#pv'); if (!el) return;
-  const g = num($('#amt').value);
-  if (!(g > 0)) { el.innerHTML = '<span>Enter an amount in grams.</span>'; return; }
-  ctx.g = g;
+  const q = num($('#amt').value);
+  if (!(q > 0)) { el.innerHTML = '<span>Enter an amount.</span>'; return; }
+  const g = ctx.u ? Math.round(q * ctx.u.g * 100) / 100 : q;
+  ctx.g = g; if (ctx.u) ctx.qty = q;
   const s = scaled(foodPer(ctx.food), g);
   let sl = '';
   if (s.s == null) sl = '<span class="sugar-line">No sugar data for this food, so it isn’t counted towards your sugar limit.</span>';
@@ -1264,21 +1350,27 @@ function updatePreview() {
     sl = '<span class="sugar-line' + (ck.over > 0 ? ' bad' : '') + '" id="sugarLine">Sugars ' + fmt1(s.s) + ' g · day total ' + fmt(ck.after) + ' of ' + fmt(ck.limit) + ' g' +
       (ck.over > 0 ? ' · over the limit by ' + fmt(ck.over) + ' g' : ck.pct >= 80 ? ' · close to the limit' : '') + '</span>';
   }
-  el.innerHTML = '<b>' + fmt(s.kcal) + ' kcal</b><span>P ' + fmt1(s.p) + ' · C ' + fmt1(s.c) + ' · F ' + fmt1(s.f) + ' g</span>' + sl;
+  const ul = ctx.u ? '<span class="unit-line">' + fmt1(q) + ' × ' + esc(ctx.u.n) + ' = ' + fmt1(g) + ' g</span>' : '';
+  el.innerHTML = '<b>' + fmt(s.kcal) + ' kcal</b><span>P ' + fmt1(s.p) + ' · C ' + fmt1(s.c) + ' · F ' + fmt1(s.f) + ' g</span>' + ul + sl;
 }
-function newEntry(food, g, meal) {
-  return { id: uid(), meal: meal, foodId: food.id || '', name: food.name, brand: food.brand || '', ean: food.ean || '', g: g, per: foodPer(food), ts: Date.now() };
+function newEntry(food, g, meal, u) {
+  const e = { id: uid(), meal: meal, foodId: food.id || '', name: food.name, brand: food.brand || '', ean: food.ean || '', g: g, per: foodPer(food), ts: Date.now() };
+  if (u) e.u = u;
+  return e;
 }
 function commit() {
-  const g = num($('#amt').value);
-  if (!(g > 0 && g <= 5000)) { toast('Enter an amount between 1 and 5,000 g.'); return; }
+  const q = num($('#amt').value);
+  if (!(q > 0)) { toast('Enter an amount.'); return; }
+  const g = ctx.u ? Math.round(q * ctx.u.g * 100) / 100 : q;
+  if (!(g > 0 && g <= 5000)) { toast(ctx.u ? 'That comes to ' + fmt(g) + ' g. Enter an amount up to 5,000 g in total.' : 'Enter an amount between 1 and 5,000 g.'); return; }
+  const uSel = ctx.u ? { n: ctx.u.n, q: q } : null;
   const list = state.entries.map(e => Object.assign({}, e));
   const editing = !!ctx.entry;
   if (editing) {
     const i = list.findIndex(e => e.id === ctx.entry.id);
-    if (i >= 0) { list[i].g = g; list[i].meal = ctx.meal; }
+    if (i >= 0) { list[i].g = g; list[i].meal = ctx.meal; if (uSel) list[i].u = uSel; else delete list[i].u; }
   } else {
-    list.push(newEntry(ctx.food, g, ctx.meal));
+    list.push(newEntry(ctx.food, g, ctx.meal, uSel));
     if (ctx.food.id) store.saveFood(Object.assign({}, state.foods[ctx.food.id] || {}, ctx.food, { used: Date.now() }));
   }
   const kcal = fmt(scaled(foodPer(ctx.food), g).kcal);
@@ -1286,6 +1378,43 @@ function commit() {
   store.saveDay(state.date, list);
   closeSheet();
   toast((editing ? 'Saved' : 'Added') + ' · ' + kcal + ' kcal · ' + meal);
+}
+
+/* ===== quick add ===== */
+function updateQuickPreview() {
+  const el = $('#qpv'); if (!el) return;
+  const sraw = $('#qs').value.trim(), s = sraw === '' ? null : num(sraw);
+  if (s == null || !(s >= 0)) { el.innerHTML = ''; return; }
+  const base = totals(state.entries.filter(e => !(ctx.entry && e.id === ctx.entry.id)));
+  const ck = sugarCheck(base.s, s, sugarLimit(state.goals));
+  el.innerHTML = '<span class="sugar-line' + (ck.over > 0 ? ' bad' : '') + '">Sugar: day total ' + fmt(ck.after) + ' of ' + fmt(ck.limit) + ' g' +
+    (ck.over > 0 ? ' · over the limit by ' + fmt(ck.over) + ' g' : ck.pct >= 80 ? ' · close to the limit' : '') + '</span>';
+}
+function saveQuick() {
+  const err = m => { $('#qerr').textContent = m; return false; };
+  const kcal = num($('#qkcal').value);
+  if (!(kcal > 0 && kcal <= 5000)) return err('Enter the calories, between 1 and 5,000 kcal.');
+  const nz = id => { const raw = $(id).value.trim(); return raw === '' ? 0 : num(raw); };
+  const p = nz('#qp'), c = nz('#qc'), f = nz('#qf');
+  for (const x of [p, c, f]) if (!(x >= 0 && x <= 1000)) return err('Protein, carbs and fat must be between 0 and 1,000 g.');
+  const sraw = $('#qs').value.trim();
+  let s = null;
+  if (sraw !== '') {
+    s = num(sraw);
+    if (!(s >= 0 && s <= 1000)) return err('Sugars must be between 0 and 1,000 g, or left empty.');
+    if (s > c + 0.5) return err('Sugars are part of the carbs, so they can’t be more than the carbs figure.');
+  }
+  const q = quickEntry($('#qname').value, kcal, p, c, f, s);
+  const list = state.entries.map(e => Object.assign({}, e));
+  const editing = !!ctx.entry;
+  if (editing) {
+    const i = list.findIndex(e => e.id === ctx.entry.id);
+    if (i >= 0) list[i] = Object.assign({}, list[i], { name: q.name, g: q.g, per: q.per, meal: ctx.meal });
+  } else list.push({ id: uid(), meal: ctx.meal, foodId: '', name: q.name, brand: '', ean: '', g: q.g, per: q.per, q: 1, ts: Date.now() });
+  store.saveDay(state.date, list);
+  closeSheet();
+  toast((editing ? 'Saved' : 'Added') + ' · ' + fmt(kcal) + ' kcal · ' + MEAL_NAME[ctx.meal]);
+  return true;
 }
 
 /* ===== food form ===== */
@@ -1327,9 +1456,12 @@ function saveForm() {
   const sraw = $('#fserv').value.trim();
   let serving = null;
   if (sraw) { serving = num(sraw); if (!(serving > 0 && serving <= 2000)) return err('One serving must be between 1 and 2,000 g, or left empty.'); }
-  const food = { id: foodId(ean, ctx.form.editId), name: name, brand: $('#fbrand').value.trim(), ean: ean, kcal: kcal, p: p, c: c, f: f, s: sugars, servingG: serving, used: Date.now() };
+  const rawUnits = Array.prototype.slice.call(document.querySelectorAll('#unitRows .urow')).map(r => ({ n: r.querySelector('.u-n').value, g: r.querySelector('.u-g').value })).filter(u => u.n.trim() || u.g.trim());
+  const units = cleanUnits(rawUnits);
+  if (units.length !== rawUnits.length) return err('Each unit needs its own name (not “g”, “ml” or “serving”) and a weight between 1 and 5,000 g.');
+  const food = { id: foodId(ean, ctx.form.editId), name: name, brand: $('#fbrand').value.trim(), ean: ean, kcal: kcal, p: p, c: c, f: f, s: sugars, servingG: serving, units: units, used: Date.now() };
   store.saveFood(food);
-  ctx.food = food; ctx.entry = null; ctx.g = food.servingG || 100;
+  ctx.food = food; ctx.entry = null; ctx.u = null; ctx.g = food.servingG || 100;
   go('portion');
   return true;
 }
@@ -1824,7 +1956,7 @@ const ACT = {
   },
   'pick-food'(t) {
     const f = state.foods[t.dataset.id]; if (!f) return;
-    ctx.food = f; ctx.entry = null; ctx.g = f.servingG || 100; go('portion');
+    ctx.food = f; ctx.entry = null; ctx.u = null; ctx.g = f.servingG || 100; go('portion');
   },
   'pick-online'(t) {
     const f = ctx.online && ctx.online.items && ctx.online.items[Number(t.dataset.i)];
@@ -1834,13 +1966,50 @@ const ACT = {
   'new-food'() { openForm({ name: ctx.q.trim() && !/^[\d\s-]+$/.test(ctx.q.trim()) ? ctx.q.trim() : '' }); },
   'edit-food'() {
     const f = ctx.food;
-    openForm({ editId: f.id, name: f.name, brand: f.brand, ean: f.ean, kcal: f.kcal, p: f.p, c: f.c, f: f.f, s: f.s, servingG: f.servingG }, true);
+    openForm({ editId: f.id, name: f.name, brand: f.brand, ean: f.ean, kcal: f.kcal, p: f.p, c: f.c, f: f.f, s: f.s, servingG: f.servingG, units: f.units }, true);
   },
   'edit-entry'(t) {
     const e = state.entries.find(x => x.id === t.dataset.id); if (!e) return;
-    openSheet('portion', { entry: e, food: { id: e.foodId, name: e.name, brand: e.brand, ean: e.ean, kcal: e.per.kcal, p: e.per.p, c: e.per.c, f: e.per.f, s: e.per.s == null ? null : e.per.s }, g: e.g, meal: e.meal });
+    if (e.q) { openSheet('quick', { entry: e, meal: e.meal }); return; }
+    const sf = state.foods[e.foodId] || {};
+    let units = (sf.units || []).slice(), u = null;
+    if (e.u) {
+      u = units.find(x => x.n === e.u.n) || null;
+      if (!u) { u = { n: e.u.n, g: Math.round(e.g / e.u.q * 10) / 10 }; units.push(u); }
+    }
+    openSheet('portion', { entry: e, u: u, qty: e.u ? e.u.q : 1, food: { id: e.foodId, name: e.name, brand: e.brand, ean: e.ean, kcal: e.per.kcal, p: e.per.p, c: e.per.c, f: e.per.f, s: e.per.s == null ? null : e.per.s, servingG: sf.servingG || null, units: units }, g: e.g, meal: e.meal });
   },
-  chip(t) { const a = $('#amt'); a.value = t.dataset.g; updatePreview(); },
+  chip(t) { const a = $('#amt'); a.value = t.dataset.q || t.dataset.g; updatePreview(); },
+  'quick-add'() { ctx.entry = null; go('quick'); },
+  'unit-new'() {
+    $('#unitAdd').innerHTML = '<div class="ubox"><div class="grid2">' +
+      '<div class="field"><label for="unm">Unit name</label><input id="unm" type="text" maxlength="20" autocomplete="off" placeholder="slice"></div>' +
+      '<div class="field"><label for="ug">Grams in one</label><input id="ug" type="text" inputmode="decimal" autocomplete="off" placeholder="30"></div></div>' +
+      '<p class="err" id="uerr" role="alert"></p>' +
+      '<div class="two"><button type="button" class="btn btn-primary" data-act="unit-save">Add unit</button><button type="button" class="btn" data-act="unit-cancel">Cancel</button></div></div>';
+    $('#unm').focus({ preventScroll: false });
+  },
+  'unit-cancel'() { $('#unitAdd').innerHTML = '<button type="button" class="linkbtn" data-act="unit-new">+ Add your own unit (slice, cup, piece…)</button>'; },
+  'unit-save'() {
+    const err = m => { $('#uerr').textContent = m; };
+    const f = ctx.food, existing = f.units || [];
+    const one = cleanUnits([{ n: $('#unm').value, g: $('#ug').value }]);
+    if (!one.length) return err('Enter a name (not “g”, “ml” or “serving”) and a weight in grams between 1 and 5,000.');
+    if (unitList(f).some(u => u.n.toLowerCase() === one[0].n.toLowerCase())) return err('This food already has a unit with that name.');
+    if (existing.length >= 8) return err('A food can have up to 8 units. Remove one in the food’s details first.');
+    const units = existing.concat(one);
+    ctx.food = Object.assign({}, f, { units: units });
+    if (f.id && state.foods[f.id]) store.saveFood(Object.assign({}, state.foods[f.id], { units: units }));
+    ctx.u = one[0]; ctx.qty = 1;
+    go('portion');
+  },
+  'unit-add'() {
+    const rows = $('#unitRows');
+    if (rows.children.length >= 8) { $('#ferr').textContent = 'A food can have up to 8 units.'; return; }
+    rows.insertAdjacentHTML('beforeend', unitRowHtml());
+    rows.lastElementChild.querySelector('.u-n').focus();
+  },
+  'unit-del'(t) { t.closest('.urow').remove(); },
   'meal-set'(t) {
     ctx.meal = t.dataset.meal;
     panelBody.querySelectorAll('.seg-b').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.meal === ctx.meal)));
@@ -1871,12 +2040,22 @@ document.addEventListener('input', function (ev) {
   const id = ev.target.id;
   if (id === 'q') { ctx.q = ev.target.value; drawResults(); }
   else if (id === 'amt') updatePreview();
+  else if (/^q(kcal|p|c|f|s)$/.test(id)) { $('#qerr').textContent = ''; updateQuickPreview(); }
   else if (id === 'fkcal' || id === 'fp' || id === 'fc' || id === 'ff') checkEnergy();
+});
+document.addEventListener('change', function (ev) {
+  if (ev.target.id !== 'unit') return;
+  const val = ev.target.value, list = unitList(ctx.food);
+  if (val === '') { ctx.u = null; $('#amt').value = Math.round(ctx.g * 10) / 10; }
+  else { ctx.u = list[Number(val)] || null; ctx.qty = 1; $('#amt').value = 1; }
+  $('#chips').innerHTML = chipsHtml();
+  updatePreview();
 });
 document.addEventListener('submit', function (ev) {
   ev.preventDefault();
   const id = ev.target.id;
-  if (id === 'foodForm') saveForm();
+  if (id === 'quickForm') saveQuick();
+  else if (id === 'foodForm') saveForm();
   else if (id === 'goalForm') saveGoals();
   else if (id === 'searchForm') doSearch();
 });

@@ -1,5 +1,5 @@
 /* Plateful offline shell. Food lookups always go to the network. */
-const CACHE = 'plateful-2.2.0';
+const CACHE = 'plateful-2.3.0';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 const STATIC_HOSTS = ['unpkg.com', 'fonts.googleapis.com', 'fonts.gstatic.com'];
 
